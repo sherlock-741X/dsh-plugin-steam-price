@@ -1,0 +1,14 @@
+# dsh bundle patch for dsh-plugin-steam-price 0.1.0（纯 TS 只读查价，无 Python、无浏览器、无数据目录）。
+# 口径常量（cc=cn / l=schinese / 批量 20 / 批间 300ms / 端点）写死在 src/registry.ts，
+# 不在配置面暴露，避免与 docs/steam-price-contract.md §3 出现双处口径。
+- insert:
+    - id: dsh-plugin-steam-price
+      name: dsh-plugin-steam-price
+      config:
+        proxyUrl: http://127.0.0.1:7892   # 第一通道（mihomo）；失败自动直连兜底
+        useDirectFallback: true           # false = 只走代理（仅负向测试用）
+        timeoutMs: 20000                  # 单请求超时（毫秒），与脚本 timeout=20 对齐
+        budgetMs: 30000                   # 单次工具调用总预算（毫秒）
+        defaultLimit: 15                  # 特惠榜/折扣流默认条数
+        defaultMinOff: 0                  # 折扣流默认最低折扣%
+        defaultMinMc: 0                   # 折扣流默认最低 Metacritic 分

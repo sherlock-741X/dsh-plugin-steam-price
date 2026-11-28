@@ -76,7 +76,7 @@ export type SteamStatus = 'ok' | 'no_data' | 'error'
 export type SteamStage = '' | 'bad_input' | 'not_found' | 'upstream_error' | 'timeout'
 
 export interface SteamEnvelope<T> {
-  ok: boolean              // status === 'ok'
+  ok: boolean              // status !== 'error'（no_data 也是 true，见下表）
   status: SteamStatus
   stage: SteamStage        // no_data 时为 ''
   /** 人类可读摘要：一句话结论 + 关键数字；error 时是可操作的原因 */
@@ -88,7 +88,7 @@ export interface SteamEnvelope<T> {
   count: number
   /** 降级与回落说明（去重、上游单页上限、name 查询失败、预算截断），正常时为空数组 */
   warnings: string[]
-  data: T | null           // status==='error' → null
+  data: T | null           // status==='error' → null（唯一例外见 §5.2：steam_price 全部未命中时 status='error'、stage='not_found'，但 data 仍回传 rows 的 not_found 行）
 }
 ```
 
@@ -223,7 +223,7 @@ async function getJson<T>(url: string, deadline: number, cfg: Config): Promise<T
     try {
       const res = await fetch(url, {
         method: 'GET',
-        headers: { 'User-Agent': cfg.userAgent ?? UA, 'Accept-Encoding': 'identity' }, // R-39
+        headers: { 'User-Agent': USER_AGENT, 'Accept-Encoding': 'identity' }, // R-39（UA 写死在 registry.ts，不进配置面，见 §6.1）
         signal: AbortSignal.timeout(budget),
       })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)   // R-43
@@ -811,3 +811,98 @@ rm -f /root/.dsh/dsh-config-manager/local-plugins/dsh-plugin-steam-price-0.1.0.t
 1. 改任何 Steam/CheapShark 口径：同时改 `src/registry.ts`（或 service 内被标记行）与本文 §3 对应行，并在 README 的「口径」节记一行变更记录（日期 + 原因 + 实测证据）。〔K:60〕
 2. 上游行为变化（例如 `filters=basic` 批量恢复、`/games?title=` 返回 `cheapest` 变成对象）：**先补实测证据**，再改契约，最后改实现；不允许「先改实现再补文档」。
 3. 本文与脚本冲突：以脚本为准，并把冲突写进评审报告（§0 裁决顺序）。
+
+---
+
+## 12. 队长裁决记录（v1.1 · 2026-11-28）
+
+T2 实装上报的偏差、以及契约内部冲突的裁决。**本附录对正文章节具优先效力**（冲突时以此表为准），但不得削弱 §2.1 `stage` 全集限制、§9.2 三条离线校验，以及除下列修订项外的 R-01…R-47 口径。
+
+| # | 上报项 | 裁决 | 理由 / 附条件 |
+|---|---|---|---|
+| D-1 | 代理通道没用内置 fetch，走 `node:net/tls/https` 的 CONNECT 隧道 | **采纳** | 内置 fetch 无法按请求指定代理；加 ProxyAgent = 新增运行时依赖（违反零依赖）；`NODE_USE_ENV_PROXY` 是进程级开关会波及宿主。隧道仍在 `src/http.ts` 内，「唯一出网点」不变。**附条件**：`https://` 形式的代理未验证 → 验证报告记 `not-run`；该形式失败必须回落直连并记 `channel_fallback`，不得静默 |
+| D-2 | devDependencies 钉死宿主版本（`dsh-tools@0.2.2-rc.5`），不照 tennis 的 `"*"` | **采纳** | `"*"` 实测从 registry 解析到 `0.0.1-rc.1`，类型直接错。只影响构建期，`peerDependencies` 仍 `"*"`。宿主升级后需 bump，写进 README 排障节 |
+| D-3 | 参数校验与 `text` 渲染放在 `src/service.ts`，`src/tools.ts` 只声明 schema 并转发 | **采纳，作为 §7.1 的例外** | 目的是路由与工具文案逐字一致；「单一逻辑源」仍是硬要求。§7.1 表格里「tools.ts 做校验与渲染」按本项作废 |
+| D-4 | 同源路由 HTTP 状态码恒 200，成败由信封表达 | **采纳，补充进 §7.2** | 页签必须按信封 `status`/`stage` 判成败，**不得**以 `res.ok` 判。好处：`res.json()` 永不因状态码抛错 |
+| D-5 | deals 先做店铺映射再补中文名 | **采纳** | 防补名吃光 `budgetMs` 后连店名都丢；不改变出参字段 |
+| D-6a | §2「error 时 data=null」vs §5.2「未命中也回传 rows」 | **无冲突** | §2.2 部分成功规则已覆盖：只有 `status==='error'` 时 `data=null`；部分命中是 `ok` |
+| D-6b | `SteamLowsData.steam_now` 可为 null | **采纳**，§5.5 类型改为 `SteamLowsSteamNow \| null` | appdetails 失败或 `success=false` 时置 `null`，不得伪造价格 |
+| D-6c | `data.text` 样例带 `(-0%)`，与 R-19 冲突 | **判 R-19 优先，已改实现（t7 完成）** | 用户可见文本（信封 `text` 与 `data.*.text`）一律不得出现 `-0%`。实装共 **6 处**折扣文本，全部改用 `discountTag()`（`percent > 0` 才返回 ` -N%`）；比裁决时多了 deals 的 `savings_percent` 与 lows 的 `cut_percent` 两处（同为 `-0%` 隐患，采纳）。`steam_lows` 的 `data.steam_now.text` 样式随之由样例的 `¥298.00 (-12%)` 改为 `¥298.00 -12%`——括号样式正是会输出 `-0%` 的写法，以 R-19 为准。`scripts/smoke.mjs` 已补 S10 断言 `discount=0` 不出 `-0%`。T5 必须复核 |
+
+### 12.1 契约未覆盖处、由实现自定并采纳（不需改文档）
+
+- `steam_price` 全部 `success=false` → `ok` + `count=0`（与脚本 `return 0 if out` 同构）。
+- `steam_lows` 的 Steam `success=false` 且 CheapShark 无数据 → `error` / `not_found`。
+- `limit`、`minMc` 等非整数 → `bad_input`。
+
+### 12.2 Not-run 清单（验证与评审报告必须如实保留，不得写成通过）
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| `https://` 形式代理 | not-run | 只实测 `http://127.0.0.1:7892` 与坏代理回落 |
+| 真机装进 web profile | not-run（T6 负责） | 需要重启 dsh web 才加载新 bundle，本轮不重启宿主 |
+| 宿主侧取消（`exec.signal` 贯通到请求） | not-measured | 传递链已实现，未构造取消场景实测 |
+| 价格数字正确性 | 不做断言 | 行情逐日变动，只断言结构与状态（§9.2） |
+| 多批分支（`service.ts:401-414`，批间 300ms） | not-measured（不可构造） | `GAMES_MAX == BATCH == 20`，运行期永不触发；由 T5 静态复核通过（仅 `k+BATCH<len` 才 sleep），按 §12.5 F-3 不放开上限 |
+| `warnings` 补代理失败原因（F-4） | 后续项 | 回落成功目前只记 `channel_fallback`，代理侧失败原因未落地；不阻塞本轮 |
+| 页签首屏是否命中 `deals` 路由 | not-run（T6 负责） | SSR 观测不到 `useEffect`，见 §12.4；装机后真机确认 |
+
+### 12.3 页签（T3）上报事项裁决（2026-11-28）
+
+| # | 事项 | 裁决 |
+|---|---|---|
+| U-1 | `client-ssr.mjs` 借用其它插件仓库的 `react-dom`（还带五个仓库的候选列表） | **不采纳，已开 t8 修**：本仓库 `devDependencies` 补 `react-dom ^19.2.0`，删掉跨仓库回退，缺失时直接报错。离线校验不得依赖别的仓库存在 |
+| U-2 | 页签在 `stage==='not_found'` 时不用信封 `text`，改用 §8.3 定稿文案 | **采纳**：双层文案成立——信封 `text` 面向模型，页签文案面向人（且 §8.3 要求「未找到该游戏」的限定）。其余 stage 仍映射信封 `text`。评审按本条判，不算不一致 |
+| U-3 | 契约未覆盖的自拟 UI 文案（指标卡标题/副注、「未定价」「未知」「仅显示前 N 条」「已按 20 项上限截断」「查询于…（快照，非实时）」、「读取失败：」前缀） | **采纳**，但 T5 必须在 `review.md` 里逐条列出并判是否与 §8.3 语气一致；若冲突，改页签侧文案，**不改** §8.3 |
+| U-4 | 「搜索空」文案被放成常驻提示 | **修正（t8 核）**：常驻提示只保留中性句「不知道 appid？按名字搜一下：」；`没搜到，换个关键词（中文没命中时试英文名）` 只在搜索真的返回空时出现 |
+| U-5 | 进入页签时同时拉 `specials` 与 `deals` | **改为懒加载（t8 实现）**：挂载只拉 ①Steam 特惠；切到 ②全店折扣流再拉 `deals`。理由：`deals` 要逐条补中文名，经代理 15–20s 串行，不该由「打开页面」承担 |
+| U-6 | `header_image` 由 `<img>` 直连 Steam CDN | **采纳保留**：懒加载 + `no-referrer` + 失败留白即可；图片资源不是代码依赖，不算外联违规 |
+
+> 注：U-1/U-4/U-5 归入 **t8**（engineer-ui）；t5 评审依赖 t8，评审以 t8 完成后的状态为准。
+
+### 12.4 U-5 的观测手段裁决（t8 完成）
+
+engineer-ui 如实上报：`renderToStaticMarkup` 不跑 `useEffect`，SSR 观测不到 `fetch`，因此「首屏只有 specials 请求」无法直接断言，已在该项标 failed（其余 103 项 ✓）。
+
+**裁决：间接断言足够，不再为它引入 jsdom / react-dom/client。** 依据（已复核代码）：`src/client.tsx:743-749` 的挂载 `useEffect` 只遍历 `mountPlan()` 的返回值，`mountPlan()` 恒为 `['specials']`（`:699`），deals 的首次拉取被 `dealsOn` 闸住——即「是否请求 deals」由单一纯函数决定，可用结构断言覆盖请求触发路径。直接观测留给真机：**t6 装机后确认首屏未命中 deals 路由**（宿主日志或浏览器 Network 面板）；离线做不到就记 `not-run`，不得写成通过。
+
+反之，为一条断言新增 jsdom 会把「零第三方运行时依赖」的离线校验链变成带 DOM 仿真的重链，收益不抵成本。
+
+### 12.5 verifier 非阻塞问题（F-1…F-5）裁决（2026-11-28）
+
+| # | 问题 | 裁决 | 落地 |
+|---|---|---|---|
+| F-1 | §2「error⇒data:null」与 §5.2「全未命中回 rows」未闭合 | **采纳，补文档例外句** | §2 的 `data` 行已加注「唯一例外见 §2.2 与 §5.2」。实现不改 |
+| F-2 | 「非整数→`bad_input`」只在路由路径成立；工具路径被 `type:'integer'` 的宿主 schema 先拦（`service.ts:151-157` 不可达） | **判 schema 优先，不改实现** | 工具层参数非法由宿主 schema 拦截（报参数错误，不产信封）；路由/页签路径仍走 service → `bad_input` 信封。二者对调用方的语义都正确，放宽 schema 反而会绕远、报错更模糊 |
+| F-3 | 多批分支（`service.ts:401-414`，批间 300ms）在 `GAMES_MAX == BATCH == 20` 下永不触发 | **保留 20 上限，分支保留为防御路径** | 理由：单次调用 20 个游戏已过剩；分支与上游 `BATCH` 口径等价，删掉会丢失「批量分片」这一层的实现依据。§9.2 的「>20 分批」改为不可构造项，由 T5 静态复核分支正确性；**不放开上限**（否则还要连带改 schema 上限、页签截断文案与断言，收益不抵成本） |
+| F-4 | 回落成功只记 `channel_fallback`，不记代理失败原因（`http.ts:269` vs `:274`） | **采纳为后续项，本轮不改** | 记进 §12.2 后续清单：`warnings` 里补 `channel_failed: proxy: <原因>`，与 `channel_fallback` 并存。不影响可用性，排在 T6 之后 |
+| F-5 | 契约 §4 代码片段仍写 `cfg.userAgent`，与 §6.1「UA 不进配置」矛盾 | **采纳，已改** | §4 片段改为 `USER_AGENT`（registry 常量） |
+
+> 环境注记（verifier 留档，采纳）：18:02–18:11 本机直连 Steam 不可达、18:12 恢复，「直连兜底出数据」的证据取自恢复后；appids 逗号被编码为 `%2C`，Steam 接受且语义等价，登记不修。
+
+### 12.6 T5 评审（round 1）findings 裁决（2026-11-28）
+
+评审 verdict = `needs_fix`（blocker 0），7 条 findings 全部**采纳**。裁决如下：
+
+| 评审项 | 裁决 | 去向 |
+|---|---|---|
+| F-1 medium｜`client.tsx:512` 滑杆 minOff=0 打出 `-0%`；`:134-136` `discountText` 先判 `>0` 再 `Math.round`，`0.4` 会变成 `-0%`；`:531` 传 1 位小数 | **缺陷成立**，属 §12 D-6c 的漏网（那条只扫了 service，没扫 client） | **t9** |
+| F-2 medium｜`not_found` 定稿文案丢查询词：`useReq` 的 `run` 是 `useCallback([])`，捕获首帧 `notFound` 工厂，`priceDraft/lowsDraft` 恒为 `''` | **缺陷成立**，导致 §8.3 与 §12.3 U-2 双层文案双双失效 | **t9** |
+| F-3 medium｜error 信封的 `data` 被丢弃（`client.tsx:225-227` 只留上次成功 env），§5.2 的 `not_found` rows 在页签永不展示 | **缺陷成立**，与 §5.2 直接冲突 | **t9** |
+| F-4 low｜史低卡用 `final_formatted`（`¥ 298.00` 含空格）而非 R-18 的 `fmtYuan`；`LowsSteamNow` 声明了服务端不返回的 `final_text/initial_text` | **采纳** | **t9** |
+| F-5 low｜①/② 列序与列集不符 §8.2「列序固定」（多出店铺列） | **豁免，不改实现** | 店铺名是「全店最低」这个口径的必要信息，砍掉会让 `$1.99 @ GameBillet` 退化成只有价格。§8.2 的「列序固定」按本项解释为「**既有列的前后相对顺序固定，允许在末列追加信息来源列**」 |
+| F-6 low｜契约 3 处未闭合：§2 例外句被我误写成 `status 仍为 'ok'`；`:79` `ok` 注释；§12.5 声称把 F-3/F-4 记进 §12.2 而实际没落 | **契约侧缺陷，我的错**，已修 | §2 例外句改为 `status='error' + stage='not_found' + data 回传 rows`；`ok` 注释当场写错（写成 `ok === (status === 'ok')`，与 §2 表格 `:65-67` / `service.ts:110` / `smoke.mjs:55` 三方矛盾），**已按 R2-1 改为 `status !== 'error'`（no_data 也是 true）**；§12.2 已补「多批分支」「warnings 补 channel_failed」「页签首屏」三行 |
+| F-7 low｜`client.tsx:492/548/605/684` 把 `warnings` 原样渲染（含英文底层串） | **不豁免，要求加前缀** | **t9**：`warnings` 渲染统一加「诊断：」前缀并保持可折叠/次要样式；底层串保留（排障需要），但不许裸奔成正文 |
+
+> 关于我写错 §2 例外句：这条本该由我自己核对 `service.ts:431-435` 的实装行为再落笔，结果我按 §2.2 的「部分命中」读成了「全未命中」。评审发现并纠正，属正常流程，但记在这里：**契约修改必须先读实装，不能凭记忆改条款**。
+
+### 12.7 R2-1 处置与 T6 授权（2026-11-28）
+
+| 项 | 处置 |
+|---|---|
+| R2-1（`:79` `ok` 注释与 §2 表格 / `service.ts:110` / `smoke.mjs:55` 三方矛盾） | **按 (a) 修**：注释改为 `// status !== 'error'（no_data 也是 true，见下表）`。实现零改动（`service.ts:110` 本就是 `ok: status !== 'error'`，smoke `:55` 已断言该式）。§12.6 里我那句「保持 `ok === (status === 'ok')`」同批改掉，登记为我的第二处笔误 |
+| 「诊断信息（N）」文案 | 按评审建议**登记进 §12.3 U-3 自拟文案清单**（记账，非缺陷）：语气与 §8.3 一致，可接受 |
+| `warnings` 折叠 | 采纳折叠形态：`<details>` 默认收起更贴 §4.2 约束 3 的意图（降级信息不占正文），不算偏离裁决 |
+| **T6 授权** | R2-1 属文档侧最后一项，已闭合；round 2 复核项除 R2-1 外全部通过（F-1/F-2/F-3/F-4/F-7 通过，F-6 现 3/3 闭合）。**据此授权 T6 集成交付**：t10 已重试并只核 R2-1，该轮出 `pass` + 「t6 可放行」后 T6 即派发（保留依赖关系，不靠口头授权绕过门禁）；若该轮翻出非文档类问题，T6 立即停并回报 captain |
+
+> 记：本契约的三处笔误（§2 例外句 status、§12.6 的 `ok` 前提、§12.5 声称已落 F-3/F-4 而实未落）全部由评审发现，全部是「改文档时没先读实装」。这条已经写进 §12.6，此处再记一次。

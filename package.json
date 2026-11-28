@@ -1,0 +1,69 @@
+{
+  "name": "dsh-plugin-steam-price",
+  "version": "0.1.0",
+  "description": "Steam 游戏价格助手：搜游戏、查国区现价、特惠榜、全店折扣流、全店史低（纯 TS 只读，无浏览器、无数据目录）",
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json",
+    "./client": {
+      "default": "./lib/client.js"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.2-0 <0.3.0",
+    "node": ">=22.19.0"
+  },
+  "dsh": {
+    "capabilities": [
+      "tools:register",
+      "network:egress"
+    ],
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "slots"
+      ]
+    }
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.client.json && node wrap-client.cjs",
+    "smoke": "node scripts/smoke.mjs",
+    "smoke:routes": "node scripts/routes-shape.mjs",
+    "smoke:client": "node scripts/client-ssr.mjs"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "*"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-util-values": "0.2.2-rc.5",
+    "@deepseek-ai/schemastery": "3.19.0",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.0.0",
+    "@types/react": "^19.3.3",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "steam",
+    "price",
+    "read-only"
+  ],
+  "license": "MIT"
+}
